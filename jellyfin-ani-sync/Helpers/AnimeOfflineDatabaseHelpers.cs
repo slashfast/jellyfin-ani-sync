@@ -55,6 +55,24 @@ namespace jellyfin_ani_sync.Helpers {
 
             logger.LogDebug($"[ani-sync-diag] ARM parsed -> anidb={Fmt(deserializedResponse.AniDb)}, anilist={Fmt(deserializedResponse.Anilist)}, myanimelist={Fmt(deserializedResponse.MyAnimeList)}, kitsu={Fmt(deserializedResponse.Kitsu)}");
 
+            // FIX 11: the public ARM endpoint occasionally serves a stale/mismatched
+            // record (for example the same unrelated anime for every id). Trusting it
+            // silently gave the lookup a wrong MAL id, which made the Shikimori search
+            // match nothing and the episode never synced. The record we asked for must
+            // at least contain the id we queried by; otherwise treat it as no result so
+            // callers fall back to their title-based lookup.
+            int? requestedSourceId = source switch {
+                Source.Anidb => deserializedResponse.AniDb,
+                Source.Anilist => deserializedResponse.Anilist,
+                Source.Myanimelist => deserializedResponse.MyAnimeList,
+                Source.Kitsu => deserializedResponse.Kitsu,
+                _ => null
+            };
+            if (requestedSourceId != metadataId) {
+                logger.LogWarning($"ARM server returned a mismatched record for {source.ToString().ToLower()}={metadataId} (record says {source.ToString().ToLower()}={Fmt(requestedSourceId)}, anidb={Fmt(deserializedResponse.AniDb)}, myanimelist={Fmt(deserializedResponse.MyAnimeList)}); ignoring response");
+                return null;
+            }
+
             return deserializedResponse;
         }
 

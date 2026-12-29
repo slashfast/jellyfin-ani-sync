@@ -119,6 +119,7 @@ namespace jellyfin_ani_sync {
                 }
 
                 (int? aniDbId, int? episodeOffset) aniDbId = (null, null);
+                string? aniDbTitle = null;
                 if (_animeType == typeof(Episode)
                         ? episode.ProviderIds != null &&
                           episode.Series.ProviderIds.ContainsKey("AniList") &&
@@ -148,6 +149,7 @@ namespace jellyfin_ani_sync {
                         ? await AnimeListHelpers.GetAniDbId(_logger, episode, episode.IndexNumber.Value, episode.Season.IndexNumber.Value, animeListXml)
                         : await AnimeListHelpers.GetAniDbId(_logger, movie, movie.IndexNumber.Value, 1, animeListXml);
                     if (aniDbId.aniDbId != null) {
+                        aniDbTitle = AnimeListHelpers.GetAniDbSeason(aniDbId.aniDbId.Value, animeListXml)?.Name;
                         _logger.LogInformation($"Retrieving provider IDs from offline database for AniDb ID {aniDbId.aniDbId.Value}...");
                         _apiIds = await AnimeOfflineDatabaseHelpers.GetProviderIdsFromMetadataProvider(_httpClientFactory.CreateClient(NamedClient.Default), _logger, aniDbId.aniDbId.Value, AnimeOfflineDatabaseHelpers.Source.Anidb);
                         if (_apiIds is null) {
@@ -257,7 +259,41 @@ namespace jellyfin_ani_sync {
                     _logger.LogInformation($"({ApiName}) Searching for {animeType}: {searchTitle}");
                     List<Anime> animeList = await ApiCallHelpers.SearchAnime(_animeType == typeof(Episode) ? episode.SeriesName : video.Name);
                     bool found = false;
-                    if (animeList != null) {
+
+                    // FIX 12: when the season-specific AniDB title is known (from the
+                    // anime-list XML), prefer an exact match on that title for Shikimori.
+                    // The id mapping can be unavailable (ARM outage -> no MAL id), and the
+                    // generic series title ("Блич") matches the base season first, which
+                    // then tries to walk 16 sequel relations to reach season 17 and fails.
+                    // Matching the mapped season title resolves the right entry directly.
+                    async Task<bool> TryMatchShikimoriByAniDbTitle(List<Anime> candidates) {
+                        if (candidates == null || _animeType != typeof(Episode) || ApiName != ApiName.Shikimori ||
+                            string.IsNullOrWhiteSpace(aniDbTitle) || episode == null) {
+                            return false;
+                        }
+
+                        Anime seasonAnime = candidates.FirstOrDefault(anime => AnimeTitleMatches(anime, aniDbTitle));
+                        if (seasonAnime == null) return false;
+
+                        _logger.LogInformation($"({ApiName}) Found matching {animeType} by AniDB title: {GetAnimeTitle(seasonAnime)}");
+                        var episodeOffset = aniDbId.episodeOffset ?? 0;
+                        int episodeNumber = episode.IndexNumber.Value;
+                        if (episodeOffset < episodeNumber) {
+                            episodeNumber -= episodeOffset;
+                        }
+                        await CheckUserListAnimeStatus(seasonAnime.Id, episodeNumber, overrideCheckRewatch: false, alternativeId: seasonAnime.AlternativeId);
+                        return true;
+                    }
+
+                    found = await TryMatchShikimoriByAniDbTitle(animeList);
+                    if (!found && _animeType == typeof(Episode) && ApiName == ApiName.Shikimori &&
+                        !string.IsNullOrWhiteSpace(aniDbTitle) && !CompareStrings(aniDbTitle, searchTitle)) {
+                        _logger.LogInformation($"({ApiName}) Searching for {animeType}: {aniDbTitle}");
+                        List<Anime> aniDbAnimeList = await ApiCallHelpers.SearchAnime(aniDbTitle);
+                        found = await TryMatchShikimoriByAniDbTitle(aniDbAnimeList);
+                    }
+
+                    if (!found && animeList != null) {
                         foreach (var anime in animeList) {
                             var checkMalId = ApiName == ApiName.Annict ||
                                 ApiName == ApiName.Shikimori && _apiIds.MyAnimeList != null && anime.Id > 0;
@@ -412,16 +448,21 @@ namespace jellyfin_ani_sync {
             }
 
             foreach (var title in candidateTitles) {
-                if (string.IsNullOrWhiteSpace(title)) continue;
-                if (CompareStrings(anime.Title, title) ||
-                    (anime.AlternativeTitles.En != null && CompareStrings(anime.AlternativeTitles.En, title)) ||
-                    (anime.AlternativeTitles.Ja != null && CompareStrings(anime.AlternativeTitles.Ja, title)) ||
-                    (anime.AlternativeTitles.Synonyms != null && anime.AlternativeTitles.Synonyms.Any(synonym => CompareStrings(synonym, title)))) {
-                    return true;
-                }
+                if (AnimeTitleMatches(anime, title)) return true;
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// Checks whether any title known for the API anime matches the supplied title.
+        /// </summary>
+        private bool AnimeTitleMatches(Anime anime, string title) {
+            if (string.IsNullOrWhiteSpace(title)) return false;
+            return CompareStrings(anime.Title, title) ||
+                   (anime.AlternativeTitles.En != null && CompareStrings(anime.AlternativeTitles.En, title)) ||
+                   (anime.AlternativeTitles.Ja != null && CompareStrings(anime.AlternativeTitles.Ja, title)) ||
+                   (anime.AlternativeTitles.Synonyms != null && anime.AlternativeTitles.Synonyms.Any(synonym => CompareStrings(synonym, title)));
         }
 
         /// <summary>

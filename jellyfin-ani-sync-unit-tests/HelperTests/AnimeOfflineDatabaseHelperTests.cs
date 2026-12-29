@@ -41,4 +41,24 @@ public class AnimeOfflineDatabaseHelperTests {
         Assert.IsTrue(result.Kitsu == 1);
         Assert.IsTrue(result.MyAnimeList == 1);
     }
+
+    [Test]
+    public async Task MismatchedMetadataCallIsRejected() {
+        Setup(new List<Helpers.HttpCall> {
+            new() {
+                RequestMethod = HttpMethod.Get,
+                RequestUrlMatch = url => url.EndsWith("ids"),
+                ResponseCode = HttpStatusCode.OK,
+                ResponseContent = JsonSerializer.Serialize(new AnimeOfflineDatabaseHelpers.OfflineDatabaseResponse {
+                    AniDb = 18181,
+                    Anilist = 165159,
+                    Kitsu = 11551,
+                    MyAnimeList = 56566
+                })
+            }
+        });
+
+        AnimeOfflineDatabaseHelpers.OfflineDatabaseResponse? result = await AnimeOfflineDatabaseHelpers.GetProviderIdsFromMetadataProvider(_httpClient, _logger, 18220, AnimeOfflineDatabaseHelpers.Source.Anidb);
+        Assert.IsNull(result);
+    }
 }
